@@ -1,0 +1,155 @@
+import requests
+import time
+import json
+import os
+
+# === ТОКЕНЫ ИЗ ПЕРЕМЕННЫХ ОКРУЖЕНИЯ ===
+USER_TOKEN = os.getenv("VK_USER_TOKEN")
+COMMUNITY_TOKEN = os.getenv("VK_COMMUNITY_TOKEN")
+PEER_ID = int(os.getenv("VK_PEER_ID", "0"))
+API_VERSION = "5.199"
+
+# Список групп профкома (короткие имена из vk.com/...)
+GROUPS = [
+    "lvosgmpr",
+    "severstal_aglo",
+    "profkomkhp",
+    "club204670378",
+    "club79861576",
+    "club209489404",
+    "profkomdp",
+    "profpstp",
+    "profsouzuk",
+    "public210723651",
+    "public43679185",
+    "promservis_gmpr",
+    "profcom_ssm_tm",
+    "club208203274",
+    "public208733125",
+    "club196932779",
+    "club203873845",
+    "uge_ss",
+]
+
+# Триггер-слова (корни слов, регистр не важен)
+TRIGGERS = [
+    "скидк", "акци", "промокод", "мероприят", "спорт", "турнир",
+    "путёвк", "путевк", "льгот", "конкурс", "розыгрыш", "билет",
+    "абонемент", "секци", "соревнован", "фестивал", "праздник",
+]
+
+SEEN_FILE = "seen_posts.json"
+
+
+def load_seen():
+    if os.path.exists(SEEN_FILE):
+        with open(SEEN_FILE, "r", encoding="utf-8") as f:
+            return set(json.load(f))
+    return set()
+
+
+def save_seen(seen):
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(list(seen), f)
+
+
+def get_posts(group_domain, count=5):
+    """Получить последние посты со стены группы."""
+    url = "https://api.vk.com/method/wall.get"
+    params = {
+        "access_token": USER_TOKEN,  # читаем пользовательским токеном
+        "v": API_VERSION,
+        "domain": group_domain,
+        "count": count,
+    }
+    try:
+        r = requests.get(url, params=params, timeout=15)
+        data = r.json()
+        if "error" in data:
+            print(f"[{group_domain}] Ошибка API: {data['error']['error_msg']}")
+            return []
+        return data.get("response", {}).get("items", [])
+    except Exception as e:
+        print(f"[{group_domain}] Исключение: {e}")
+        return []
+
+
+def matches_triggers(text):
+    """Проверить, есть ли в тексте хотя бы одно триггер-слово."""
+    text_lower = text.lower()
+    return any(trigger in text_lower for trigger in TRIGGERS)
+
+
+def send_to_chat(message):
+    """Отправить сообщение в беседу от имени сообщества."""
+    url = "https://api.vk.com/method/messages.send"
+    params = {
+        "access_token": COMMUNITY_TOKEN,  # отправляем от имени сообщества
+        "v": API_VERSION,
+        "peer_id": PEER_ID,
+        "message": message,
+        "random_id": int(time.time() * 1000) % 1000000000,
+    }
+    try:
+        r = requests.post(url, data=params, timeout=15)
+        data = r.json()
+        if "error" in data:
+            print(f"Ошибка отправки: {data['error']['error_msg']}")
+            return False
+        return True
+    except Exception as e:
+        print(f"Исключение при отправке: {e}")
+        return False
+
+
+def format_post(group_domain, post):
+    """Собрать красивое сообщение из поста."""
+    text = post.get("text", "").strip()
+    if not text:
+        return None
+
+    owner_id = post.get("owner_id", "")
+    post_id = post.get("id", "")
+    link = f"https://vk.com/{group_domain}?w=wall{owner_id}_{post_id}"
+
+    if len(text) > 400:
+        text = text[:400] + "..."
+
+    return f"🔔 {text}\n\n🔗 {link}"
+
+
+def main():
+    seen = load_seen()
+    print(f"Загружено {len(seen)} уже обработанных постов")
+
+    while True:
+        print(f"\n--- Проверка {time.strftime('%H:%M:%S')} ---")
+        new_found = 0
+
+        for group in GROUPS:
+            posts = get_posts(group, count=5)
+            for post in posts:
+                post_key = f"{post.get('owner_id')}_{post.get('id')}"
+                if post_key in seen:
+                    continue
+
+                text = post.get("text", "")
+                if matches_triggers(text):
+                    msg = format_post(group, post)
+                    if msg and send_to_chat(msg):
+                        seen.add(post_key)
+                        new_found += 1
+                        print(f"  ✅ Отправлено из {group}: {text[:60]}...")
+                        time.sleep(1)
+                else:
+                    seen.add(post_key)
+
+        save_seen(seen)
+        print(f"Новых отправлено: {new_found}")
+
+        # Пауза 10 минут (можно уменьшить)
+        time.sleep(600)
+
+
+if __name__ == "__main__":
+    main()
